@@ -1,25 +1,42 @@
-import os
 import unittest
 
-from backend.services.answer_generation import check_ollama_status, generate_grounded_answer
+from backend.config import settings
+from backend.services.answer_generation import (
+    build_grounded_prompt,
+    call_ollama,
+    check_ollama_status,
+)
 
 
 class TestOllamaLiveSmoke(unittest.TestCase):
-    @unittest.skipUnless(
-        os.getenv("RUN_OLLAMA_SMOKE") == "1",
-        "Set RUN_OLLAMA_SMOKE=1 to run live Ollama inference smoke test.",
-    )
-    def test_live_ollama_status_and_generation(self):
+    def test_live_ollama_inference_independent_of_db_and_qdrant(self):
         status = check_ollama_status(timeout=3.0)
-        self.assertEqual(status["status"], "available", f"Ollama unavailable: {status}")
-        self.assertTrue(
-            status["model_available"],
-            f"Configured model {status['configured_model']} is not pulled in Ollama.",
-        )
+        if status.get("server_status") != "available":
+            self.skipTest(
+                f"Ollama server unavailable at {settings.OLLAMA_URL}: "
+                f"{status.get('detail', 'connection failed')}"
+            )
+        if not status.get("model_available"):
+            self.skipTest(
+                f"Configured model '{settings.OLLAMA_MODEL}' is not installed in Ollama."
+            )
 
-        result = generate_grounded_answer("What is Ohm's law?", top_k=3)
-        self.assertIn("answer", result)
-        self.assertIn("citation_validation", result)
+        sample_passages = [
+            {
+                "page_number": 1,
+                "passage_type": "definition",
+                "unresolved_glyph_count": 0,
+                "text": (
+                    "Ohm's law states that the voltage V across a conductor is "
+                    "directly proportional to the current I flowing through it, "
+                    "written as V = I R, provided temperature remains constant."
+                ),
+            }
+        ]
+        prompt = build_grounded_prompt("What is Ohm's law?", sample_passages)
+        answer = call_ollama(prompt)
+        self.assertTrue(answer.strip())
+        self.assertIn("[S1]", answer)
 
 
 if __name__ == "__main__":

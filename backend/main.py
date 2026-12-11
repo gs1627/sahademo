@@ -115,15 +115,17 @@ def readiness_check(db: Session = Depends(get_db)):
         }
 
     ollama_status = check_ollama_status()
-    ollama_ok = ollama_status.get("status") == "available"
+    ollama_server_ok = ollama_status.get("server_status") == "available"
+    ollama_model_ok = bool(ollama_status.get("model_available"))
+    ollama_ready = ollama_server_ok and ollama_model_ok
 
     core_ready = db_ok and qdrant_ok
     search_ready = core_ready and qdrant_collection_exists
-    answer_ready = search_ready and ollama_ok
+    answer_ready = search_ready and ollama_ready
 
     if not core_ready:
         overall_status = "unavailable"
-    elif ollama_ok:
+    elif ollama_ready:
         overall_status = "ready"
     else:
         overall_status = "degraded"

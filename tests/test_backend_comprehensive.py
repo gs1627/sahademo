@@ -233,42 +233,68 @@ class TestSahaBackendIsolated(unittest.TestCase):
         self.assertEqual(unhealthy.status_code, 503)
         self.assertEqual(unhealthy.json()["database"], "disconnected")
 
-        # When Ollama is unavailable, /ready still reports 200 degraded and ingestion/search remain ready.
+        # 1. Server unavailable -> /ready returns 200 degraded; ingestion/search stay ready; answer_generation is False.
         with patch(
-            "backend.main.check_ollama_status",
-            return_value={
-                "status": "unavailable",
-                "url": settings.OLLAMA_URL,
-                "configured_model": settings.OLLAMA_MODEL,
-                "model_available": False,
-                "detail": "connection refused",
-            },
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError("connection refused"),
         ):
-            degraded = self.client.get("/ready")
-        self.assertEqual(degraded.status_code, 200)
-        degraded_body = degraded.json()
-        self.assertEqual(degraded_body["status"], "degraded")
-        self.assertTrue(degraded_body["capabilities"]["ingestion"])
-        self.assertTrue(degraded_body["capabilities"]["search"])
-        self.assertFalse(degraded_body["capabilities"]["answer_generation"])
-        self.assertEqual(degraded_body["dependencies"]["qdrant"]["status"], "ready")
+            degraded_down = self.client.get("/ready")
+        self.assertEqual(degraded_down.status_code, 200)
+        down_body = degraded_down.json()
+        self.assertEqual(down_body["status"], "degraded")
+        self.assertTrue(down_body["capabilities"]["ingestion"])
+        self.assertTrue(down_body["capabilities"]["search"])
+        self.assertFalse(down_body["capabilities"]["answer_generation"])
+        self.assertEqual(down_body["dependencies"]["qdrant"]["status"], "ready")
+        self.assertEqual(down_body["dependencies"]["ollama"]["server_status"], "unavailable")
+        self.assertEqual(down_body["dependencies"]["ollama"]["model_status"], "unknown")
+        self.assertFalse(down_body["dependencies"]["ollama"]["model_available"])
 
-        # When Ollama is available, /ready reports ready.
+        # 2. Server available, configured model missing -> /ready returns 200 degraded; answer_generation is False.
+        class _FakeTagResponse:
+            def __init__(self, models_list: list[str]):
+                import json as _json
+                self._data = _json.dumps({"models": [{"name": m} for m in models_list]}).encode("utf-8")
+
+            def read(self):
+                return self._data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
         with patch(
-            "backend.main.check_ollama_status",
-            return_value={
-                "status": "available",
-                "url": settings.OLLAMA_URL,
-                "configured_model": settings.OLLAMA_MODEL,
-                "model_available": True,
-            },
+            "urllib.request.urlopen",
+            return_value=_FakeTagResponse(["llama3.2:latest"]),
+        ):
+            degraded_missing = self.client.get("/ready")
+        self.assertEqual(degraded_missing.status_code, 200)
+        missing_body = degraded_missing.json()
+        self.assertEqual(missing_body["status"], "degraded")
+        self.assertTrue(missing_body["capabilities"]["ingestion"])
+        self.assertTrue(missing_body["capabilities"]["search"])
+        self.assertFalse(missing_body["capabilities"]["answer_generation"])
+        self.assertEqual(missing_body["dependencies"]["ollama"]["server_status"], "available")
+        self.assertEqual(missing_body["dependencies"]["ollama"]["model_status"], "missing")
+        self.assertFalse(missing_body["dependencies"]["ollama"]["model_available"])
+
+        # 3. Server available and configured model installed -> /ready returns 200 ready; answer_generation is True.
+        with patch(
+            "urllib.request.urlopen",
+            return_value=_FakeTagResponse([settings.OLLAMA_MODEL]),
         ):
             ready = self.client.get("/ready")
         self.assertEqual(ready.status_code, 200)
-        self.assertEqual(ready.json()["status"], "ready")
-        self.assertTrue(ready.json()["capabilities"]["answer_generation"])
+        ready_body = ready.json()
+        self.assertEqual(ready_body["status"], "ready")
+        self.assertTrue(ready_body["capabilities"]["answer_generation"])
+        self.assertEqual(ready_body["dependencies"]["ollama"]["server_status"], "available")
+        self.assertEqual(ready_body["dependencies"]["ollama"]["model_status"], "installed")
+        self.assertTrue(ready_body["dependencies"]["ollama"]["model_available"])
 
-        # When Qdrant is unavailable, /ready returns 503.
+        # 4. Qdrant unavailable -> /ready returns 503.
         with patch("backend.main.qdrant_session", side_effect=RuntimeError("qdrant locked")):
             q_down = self.client.get("/ready")
         self.assertEqual(q_down.status_code, 503)

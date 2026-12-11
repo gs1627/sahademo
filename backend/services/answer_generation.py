@@ -137,7 +137,9 @@ def check_ollama_status(timeout: float = 2.0) -> dict:
             if ":" not in configured_model
         )
         return {
-            "status": "available",
+            "status": "available" if model_available else "model_missing",
+            "server_status": "available",
+            "model_status": "installed" if model_available else "missing",
             "url": ollama_url,
             "configured_model": configured_model,
             "model_available": model_available,
@@ -145,6 +147,8 @@ def check_ollama_status(timeout: float = 2.0) -> dict:
     except urllib.error.HTTPError as exc:
         return {
             "status": "unavailable",
+            "server_status": "unavailable",
+            "model_status": "unknown",
             "url": ollama_url,
             "configured_model": configured_model,
             "model_available": False,
@@ -153,6 +157,8 @@ def check_ollama_status(timeout: float = 2.0) -> dict:
     except (urllib.error.URLError, TimeoutError, socket.timeout, json.JSONDecodeError) as exc:
         return {
             "status": "unavailable",
+            "server_status": "unavailable",
+            "model_status": "unknown",
             "url": ollama_url,
             "configured_model": configured_model,
             "model_available": False,

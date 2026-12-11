@@ -71,7 +71,7 @@ backend/
 ## 3. Installation & Environment Setup
 
 ### Prerequisites
-- Python 3.11+ (tested on Windows with `.venv`)
+- Python 3.12+ (`numpy==2.5.5` requires `>=3.12`; developed and verified on Python 3.13)
 - [Ollama](https://ollama.com/) installed locally for answer generation
 
 ### Virtual Environment Setup (Windows PowerShell)
@@ -146,7 +146,7 @@ Interactive Swagger docs will be available at `http://127.0.0.1:8000/docs`.
 | --- | --- | --- |
 | `GET` | `/` | Basic service status |
 | `GET` | `/health` | Liveness & live SQLite connectivity check (`200` / `503`) |
-| `GET` | `/ready` | Dependency readiness check for SQLite, local Qdrant, and Ollama (`200` ready/degraded, `503` unavailable) |
+| `GET` | `/ready` | Dependency readiness check reporting SQLite, local Qdrant, and separate Ollama `server_status` + `model_status` (`200` ready/degraded, `503` unavailable) |
 | `POST` | `/api/v1/resources/` | Upload a PDF (`.pdf`, valid `%PDF-` header, max 25 MB) |
 | `GET` | `/api/v1/resources/` | List uploaded resources (`skip`, `limit` pagination) |
 | `GET` | `/api/v1/resources/{resource_id}` | Get metadata for a resource |
@@ -233,7 +233,27 @@ storage/
 
 ---
 
-## 10. Testing Instructions
+## 10. Frontend Integration Readiness (v0)
+
+The FastAPI backend and React (Vite) frontend run as independent processes:
+
+- **Local Development:**
+  - Backend API base URL: `http://127.0.0.1:8000`
+  - Vite frontend dev server (`http://localhost:5173` or `http://127.0.0.1:5173`) is allowed out of the box via default `CORS_ORIGINS`.
+- **Deployed / Staging Environment:**
+  - Set `FRONTEND_ORIGIN=https://your-deployed-frontend.example.com` (or override `CORS_ORIGINS`) in `.env` on the backend host, and point the frontend's API base URL environment variable (e.g. `VITE_API_BASE_URL`) at the backend URL.
+  - Wildcard `*` origins are stripped so credentialed CORS never permits unrestricted wildcard access.
+
+### Endpoints Ready for Immediate Frontend Use
+
+- **System status:** `GET /health` (liveness + SQLite) and `GET /ready` (checks SQLite, Qdrant, Ollama `server_status`, and `model_status`; `capabilities.answer_generation` is `false` whenever the server is down or `OLLAMA_MODEL` is missing).
+- **Resource management:** `POST /api/v1/resources/` (multipart PDF upload), `GET /api/v1/resources/`, `GET /api/v1/resources/{resource_id}`, `GET /api/v1/resources/{resource_id}/download`.
+- **Ingestion:** `POST /api/v1/resources/{resource_id}/ingest` (single-call extraction, chunking, embedding, and Qdrant indexing).
+- **Retrieval & Q&A:** `POST /api/v1/search/` and `POST /api/v1/answer/`.
+
+---
+
+## 11. Testing Instructions
 
 ### Isolated Automated Backend Tests (Clean-Clone Reproducible)
 
@@ -245,16 +265,15 @@ Run the full isolated test suite (uses temporary SQLite & Qdrant directories and
 
 ### Optional Live Ollama Smoke Test
 
-When Ollama is running locally with `mistral:latest` pulled:
+Run independently of Qdrant/SQLite to verify live Ollama generation using `OLLAMA_URL` and `OLLAMA_MODEL` (skips automatically if Ollama or the configured model is unavailable):
 
 ```powershell
-$env:RUN_OLLAMA_SMOKE="1"
 .\.venv\Scripts\python.exe -m unittest tests.test_ollama_smoke -v
 ```
 
 ---
 
-## 11. Known Limitations
+## 12. Known Limitations
 
 - **Single-process Qdrant local storage:** Local persistent Qdrant uses an exclusive file lock (`storage/vector_db/.lock`). Run Uvicorn with a single worker (`--workers 1`, the default) and do not run external scripts against `storage/vector_db` while the API server is running.
 - **In-memory BM25 corpus scanning:** `semantic_search` scrolls matching chunk payloads from Qdrant and computes BM25 scores in Python (`O(N)` in corpus/resource chunk count; tokenization is cached with `@lru_cache`). This works well for single textbooks/thousands of chunks, while larger multi-textbook deployments should move lexical scoring to SQLite FTS5 or Qdrant sparse vectors.

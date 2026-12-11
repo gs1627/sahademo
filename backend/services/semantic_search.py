@@ -1,4 +1,5 @@
 from collections import Counter
+from functools import lru_cache
 import math
 import re
 import unicodedata
@@ -61,12 +62,17 @@ EXERCISE_PHRASES = (
 
 # get_embedding_model is imported from backend.services.embedding to share one cached instance.
 
-def tokenize(text):
+@lru_cache(maxsize=4096)
+def _tokenize_cached(text: str) -> tuple[str, ...]:
     raw_tokens = re.findall(r"[A-Za-z0-9]+", text.lower())
-    return [
+    return tuple(
         token for token in raw_tokens
         if len(token) > 1 and token not in STOPWORDS
-    ]
+    )
+
+
+def tokenize(text):
+    return list(_tokenize_cached(text))
 
 def bm25_scores(query, documents, k1=1.5, b=0.75):
     query_tokens = tokenize(query)

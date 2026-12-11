@@ -1,15 +1,11 @@
 import json
-import os
 import re
 import socket
 import urllib.error
 import urllib.request
 
+from backend.config import settings
 from backend.services.semantic_search import detect_query_intent, semantic_search
-
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mistral:latest")
-OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "90"))
 
 MAX_PASSAGE_CHARS = 1200
 
@@ -121,24 +117,71 @@ TEXTBOOK EVIDENCE:
 Respond clearly with **Direct Textbook Evidence** and **Explanation / Reasoning**, including [S#] (Page P) citations."""
 
 
+def check_ollama_status(timeout: float = 2.0) -> dict:
+    """Probe the configured Ollama server and model availability without raising."""
+    ollama_url = settings.OLLAMA_URL.rstrip("/")
+    configured_model = settings.OLLAMA_MODEL
+    request = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        models_list = [
+            entry.get("name", "")
+            for entry in payload.get("models", [])
+            if isinstance(entry, dict) and entry.get("name")
+        ]
+        model_available = configured_model in models_list or any(
+            name.split(":")[0] == configured_model.split(":")[0]
+            for name in models_list
+            if ":" not in configured_model
+        )
+        return {
+            "status": "available",
+            "url": ollama_url,
+            "configured_model": configured_model,
+            "model_available": model_available,
+        }
+    except urllib.error.HTTPError as exc:
+        return {
+            "status": "unavailable",
+            "url": ollama_url,
+            "configured_model": configured_model,
+            "model_available": False,
+            "detail": f"Ollama HTTP {exc.code}",
+        }
+    except (urllib.error.URLError, TimeoutError, socket.timeout, json.JSONDecodeError) as exc:
+        return {
+            "status": "unavailable",
+            "url": ollama_url,
+            "configured_model": configured_model,
+            "model_available": False,
+            "detail": str(getattr(exc, "reason", exc)),
+        }
+
+
 def call_ollama(prompt: str) -> str:
     """Call the local Ollama generation API with bounded timeout and error mapping."""
+    ollama_url = settings.OLLAMA_URL.rstrip("/")
+    ollama_model = settings.OLLAMA_MODEL
+    ollama_timeout = int(settings.OLLAMA_TIMEOUT)
+
     payload = {
-        "model": OLLAMA_MODEL,
+        "model": ollama_model,
         "prompt": prompt,
         "stream": False,
         "options": {"temperature": 0.1, "num_predict": 700},
     }
 
     request = urllib.request.Request(
-        OLLAMA_URL.rstrip("/") + "/api/generate",
+        f"{ollama_url}/api/generate",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=OLLAMA_TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=ollama_timeout) as response:
             raw_body = response.read().decode("utf-8")
             data = json.loads(raw_body)
     except urllib.error.HTTPError as exc:
@@ -148,7 +191,7 @@ def call_ollama(prompt: str) -> str:
         raise RuntimeError(f"Ollama unavailable: {exc.reason}") from exc
     except (TimeoutError, socket.timeout) as exc:
         raise RuntimeError(
-            f"Ollama generation timed out after {OLLAMA_TIMEOUT}s."
+            f"Ollama generation timed out after {ollama_timeout}s."
         ) from exc
     except json.JSONDecodeError as exc:
         raise RuntimeError("Ollama returned invalid JSON.") from exc
@@ -179,6 +222,7 @@ def generate_grounded_answer(
 
     intent = detect_query_intent(query)
     active_intent = [key for key, enabled in intent.items() if enabled]
+    ollama_model = settings.OLLAMA_MODEL
 
     if not passages:
         return {
@@ -187,7 +231,7 @@ def generate_grounded_answer(
             "citation_validation": "no_passages",
             "evidence_status": "insufficient",
             "intent": active_intent,
-            "model": OLLAMA_MODEL,
+            "model": ollama_model,
             "retrieved_count": 0,
             "sources": [],
         }
@@ -224,7 +268,7 @@ def generate_grounded_answer(
             "citation_validation": "failed",
             "evidence_status": "invalid_citations",
             "intent": active_intent,
-            "model": OLLAMA_MODEL,
+            "model": ollama_model,
             "retrieved_count": len(passages),
             "sources": sources,
         }
@@ -237,7 +281,7 @@ def generate_grounded_answer(
                 "citation_validation": "insufficient_evidence",
                 "evidence_status": "insufficient",
                 "intent": active_intent,
-                "model": OLLAMA_MODEL,
+                "model": ollama_model,
                 "retrieved_count": len(passages),
                 "sources": sources,
             }
@@ -251,7 +295,7 @@ def generate_grounded_answer(
             "citation_validation": "failed",
             "evidence_status": "unverified",
             "intent": active_intent,
-            "model": OLLAMA_MODEL,
+            "model": ollama_model,
             "retrieved_count": len(passages),
             "sources": sources,
         }
@@ -274,7 +318,7 @@ def generate_grounded_answer(
         "evidence_status": "insufficient" if insufficient else "supported",
         "intent": active_intent,
         "warnings": warnings,
-        "model": OLLAMA_MODEL,
+        "model": ollama_model,
         "retrieved_count": len(passages),
         "sources": sources,
     }

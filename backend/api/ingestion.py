@@ -113,10 +113,13 @@ def index_resource(resource_id: str, db: Session = Depends(get_db)):
 @router.post("/{resource_id}/ingest")
 def ingest_resource(resource_id: str, db: Session = Depends(get_db)):
     resource = _get_resource_or_404(db, resource_id)
+    filename = resource.filename
+    stored_filename = resource.stored_filename
+    db.close()
 
     try:
         pdf_path = resolve_safe_path(
-            settings.ORIGINALS_DIR, resource.stored_filename
+            settings.ORIGINALS_DIR, stored_filename
         )
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="Invalid stored file reference.") from exc
@@ -175,7 +178,7 @@ def ingest_resource(resource_id: str, db: Session = Depends(get_db)):
         "message": "Resource ingestion completed successfully.",
         "status": "completed",
         "resource_id": resource_id,
-        "filename": resource.filename,
+        "filename": filename,
         "searchable": True,
         "stages": {
             "extraction": extraction_result,

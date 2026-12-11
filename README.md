@@ -80,21 +80,35 @@ backend/
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip install fastembed qdrant-client httpx
 ```
 
+`requirements.txt` is UTF-8 encoded and pins all direct runtime and test dependencies (including `fastembed`, `qdrant-client`, and `httpx`).
+
 ### Environment Variables (`.env`)
+
+All settings are loaded through Pydantic `Settings` in `backend/config.py`:
 
 ```env
 APP_NAME=SAHA Resource Hub
 APP_VERSION=0.1.0
 DEBUG=True
 
-# Optional Ollama overrides (defaults shown)
+# Ollama configuration
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=mistral:latest
 OLLAMA_TIMEOUT=90
+
+# CORS allowed origins (comma-separated or JSON array; wildcard "*" is rejected)
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173
+# Optional extra deployed frontend origin (e.g. https://saha.example.com)
+FRONTEND_ORIGIN=
 ```
+
+### CORS Configuration
+
+- Local Vite development origins (`http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:4173`, `http://127.0.0.1:4173`) are allowed by default.
+- For a deployed frontend, set `FRONTEND_ORIGIN=https://your-frontend.example.com` or override `CORS_ORIGINS` with an explicit comma-separated list or JSON array of origins.
+- Wildcard `*` origins are stripped so credentialed CORS never falls back to unrestricted wildcard access.
 
 ---
 
@@ -131,7 +145,8 @@ Interactive Swagger docs will be available at `http://127.0.0.1:8000/docs`.
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/` | Basic service status |
-| `GET` | `/health` | Application & live SQLite connectivity check (`200` / `503`) |
+| `GET` | `/health` | Liveness & live SQLite connectivity check (`200` / `503`) |
+| `GET` | `/ready` | Dependency readiness check for SQLite, local Qdrant, and Ollama (`200` ready/degraded, `503` unavailable) |
 | `POST` | `/api/v1/resources/` | Upload a PDF (`.pdf`, valid `%PDF-` header, max 25 MB) |
 | `GET` | `/api/v1/resources/` | List uploaded resources (`skip`, `limit` pagination) |
 | `GET` | `/api/v1/resources/{resource_id}` | Get metadata for a resource |
@@ -220,19 +235,30 @@ storage/
 
 ## 10. Testing Instructions
 
-Run the comprehensive automated backend test suite (uses temporary PDFs, cleans up test-owned data automatically, and preserves existing textbook data):
+### Isolated Automated Backend Tests (Clean-Clone Reproducible)
+
+Run the full isolated test suite (uses temporary SQLite & Qdrant directories and self-contained fixture PDFs; never modifies user data and runs on a clean GitHub clone):
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest tests.test_backend_comprehensive -v
 ```
 
-> **Important:** Stop any running Uvicorn process before running tests directly against `storage/vector_db/`, because local file-based Qdrant permits only one OS process at a time to hold the storage lock.
+### Optional Live Ollama Smoke Test
+
+When Ollama is running locally with `mistral:latest` pulled:
+
+```powershell
+$env:RUN_OLLAMA_SMOKE="1"
+.\.venv\Scripts\python.exe -m unittest tests.test_ollama_smoke -v
+```
 
 ---
 
 ## 11. Known Limitations
 
 - **Single-process Qdrant local storage:** Local persistent Qdrant uses an exclusive file lock (`storage/vector_db/.lock`). Run Uvicorn with a single worker (`--workers 1`, the default) and do not run external scripts against `storage/vector_db` while the API server is running.
+- **In-memory BM25 corpus scanning:** `semantic_search` scrolls matching chunk payloads from Qdrant and computes BM25 scores in Python (`O(N)` in corpus/resource chunk count; tokenization is cached with `@lru_cache`). This works well for single textbooks/thousands of chunks, while larger multi-textbook deployments should move lexical scoring to SQLite FTS5 or Qdrant sparse vectors.
+- **Synchronous ingestion requests:** `POST /api/v1/resources/{resource_id}/ingest` executes extraction, chunking, embedding, and indexing synchronously within the HTTP request (with per-resource locking and early DB session release). Very large PDFs can keep the request open for tens of seconds.
 - **No OCR for scanned PDFs:** PDFs containing only scanned images without an embedded text layer will return HTTP `422` during chunking/ingestion.
 - **Citation validation scope:** `citation_validation: "source_markers_validated_only"` verifies that `[S#]` markers in the LLM output match retrieved passage IDs; it does not independently verify mathematical or factual correctness beyond the LLM's adherence to the prompt.
 - **CPU LLM latency:** Running `mistral:latest` on a laptop CPU can take tens of seconds per `/api/v1/answer/` call; adjust `OLLAMA_TIMEOUT` if needed.

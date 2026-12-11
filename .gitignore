@@ -1,0 +1,12 @@
+﻿.venv/
+__pycache__/
+*.py[cod]
+.env
+saha.db
+storage/originals/*
+storage/processed/*
+storage/backups/*
+storage/vector_db/
+!storage/originals/.gitkeep
+!storage/processed/.gitkeep
+!storage/backups/.gitkeep

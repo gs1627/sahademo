@@ -1,0 +1,57 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from backend.config import settings
+from backend.database import Base, engine
+from backend import models
+from backend.api.resources import router as resource_router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="Local-first educational resource management backend.",
+    lifespan=lifespan
+)
+
+app.include_router(resource_router)
+
+
+@app.get("/")
+def root():
+    return {
+        "message": "Welcome to SAHA Resource Hub",
+        "version": settings.APP_VERSION,
+        "status": "running"
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "application": settings.APP_NAME,
+        "database": "connected"
+    }
+
+from backend.api.processing import router as processing_router
+app.include_router(processing_router)
+
+from backend.api.chunking import router as chunking_router
+app.include_router(chunking_router)
+
+
+from backend.api.search import router as search_router
+
+app.include_router(search_router)
+
+
+from backend.api.answers import router as answer_router
+app.include_router(answer_router)
